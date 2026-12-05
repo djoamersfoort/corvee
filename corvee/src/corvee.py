@@ -67,7 +67,7 @@ class Corvee:
         hour = timezone.localtime().hour
         if hour >= 18:
             pod = "e"
-        elif hour >= 13:
+        elif hour >= 14:
             pod = "a"
         return pod
 
