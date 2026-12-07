@@ -2,6 +2,21 @@ addEventListener("DOMContentLoaded", () => {
     let zIndex = 1;
     let disappearAnimationBusy = false;
 
+    const navToggle = document.querySelector("#nav-toggle");
+    const nav = document.querySelector("#nav");
+    navToggle.addEventListener("click", () => {
+        const expanded = nav.classList.toggle("show");
+        navToggle.setAttribute("aria-expanded", expanded);
+    });
+
+    const settingsToggle = document.querySelector("#settings-toggle");
+    settingsToggle.addEventListener("click", event => {
+        event.preventDefault();
+        settingsToggle.textContent = settingsToggle.textContent === "Instellingen"
+            ? "Instellingen?"
+            : "Instellingen!";
+    });
+
     document.querySelectorAll(".card-img-top").forEach((img, i) => {
         /* // for introduction spin
         const duration = (i + 5) * 400;
