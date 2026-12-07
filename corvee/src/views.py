@@ -121,21 +121,21 @@ class Leden(PermissionRequiredMixin, ListView):
 
 
 class Acknowledge(PermissionRequiredMixin, View):
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         acknowledge(request, self.kwargs.get("pk"))
 
         return HttpResponseRedirect(reverse("main"))
 
 
 class Insufficient(PermissionRequiredMixin, View):
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         insufficient(request, self.kwargs.get("pk"))
 
         return HttpResponseRedirect(reverse("main"))
 
 
 class Punishment(PermissionRequiredMixin, View):
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         punishment(request, self.kwargs.get("pk"))
 
         return HttpResponseRedirect(reverse("main"))
@@ -143,13 +143,13 @@ class Punishment(PermissionRequiredMixin, View):
 
 class Absent(PermissionRequiredMixin, View):
 
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         absent(request, self.kwargs.get("pk"))
 
         return HttpResponseRedirect(reverse("main"))
 
 
 class Renew(PermissionRequiredMixin, View):
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         Corvee.renew_list()
         return HttpResponseRedirect(reverse("main"))

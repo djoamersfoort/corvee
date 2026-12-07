@@ -2,6 +2,10 @@ body {
   overflow-x: hidden;
 }
 
+.btn {
+  text-transform: none;
+}
+
 .material-switch {
   margin: 0em 1em;
 }

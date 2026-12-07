@@ -11,7 +11,10 @@
           <div class="card-body">
             <h5 class="card-title">{{ person.first_name }} {{ person.last_name }}</h5>
             <div>{{ person.latest }}</div>
-            <a href="{% url 'punishment' person.id %}" class="card-link">Strafcorvee</a>
+            <form method="post" action="{% url 'punishment' person.id %}" class="d-inline">
+              {% csrf_token %}
+              <button class="btn btn-link card-link p-0" type="submit">Strafcorvee</button>
+            </form>
             {% if person.selected %}<div class="text-primary">Aan de beurt</div>{% endif %}
             {% if person.absent %}<div class="text-danger">Afwezig</div>{% endif %}
           </div>
