@@ -17,6 +17,13 @@ class ViewTests(TestCase):
         )
         self.client.force_login(self.user)
 
+    def test_pages_do_not_load_jquery(self):
+        response = self.client.get(reverse("main"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "jquery", status_code=200)
+        self.assertContains(response, 'id="nav-toggle"')
+
     def create_person(self, first_name, **kwargs):
         kwargs.setdefault("last_name", "Member")
         kwargs.setdefault("latest", timezone.now())
