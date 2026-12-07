@@ -1,0 +1,324 @@
+from datetime import date, timedelta
+from unittest.mock import MagicMock, patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from corvee.src.models import AuditLog, Persoon
+
+
+class ViewTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_superuser(
+            username="viewer", password="password"
+        )
+        self.client.force_login(self.user)
+
+    def create_person(self, first_name, **kwargs):
+        kwargs.setdefault("last_name", "Member")
+        kwargs.setdefault("latest", timezone.now())
+        return Persoon.objects.create(
+            first_name=first_name,
+            **kwargs,
+        )
+
+    def test_main_lists_selected_people_in_latest_order(self):
+        later = self.create_person(
+            "Later", selected=True, latest=timezone.now() - timedelta(days=1)
+        )
+        earlier = self.create_person(
+            "Earlier", selected=True, latest=timezone.now() - timedelta(days=5)
+        )
+        self.create_person("Not selected")
+
+        response = self.client.get(reverse("main"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["object_list"]), [earlier, later])
+        self.assertEqual(response.context["page"], "main")
+
+    def test_leden_lists_all_people_in_latest_order(self):
+        later = self.create_person("Later", latest=timezone.now() - timedelta(days=1))
+        earlier = self.create_person(
+            "Earlier", latest=timezone.now() - timedelta(days=5)
+        )
+
+        response = self.client.get(reverse("leden"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["object_list"]), [earlier, later])
+        self.assertEqual(response.context["page"], "leden")
+
+    def test_pages_redirect_users_without_permission(self):
+        self.client.logout()
+        user = get_user_model().objects.create_user(
+            username="unprivileged", password="password"
+        )
+        self.client.force_login(user)
+
+        response = self.client.get(reverse("main"))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_login_redirects_to_identity_provider_and_saves_pkce_state(self):
+        oauth = MagicMock()
+        oauth.authorization_url.return_value = (
+            "https://idp.example/authorize",
+            "state",
+        )
+        oauth._code_verifier = "verifier"  # pylint: disable=protected-access
+
+        with patch("corvee.src.views.OAuth2Session", return_value=oauth):
+            response = self.client.get(reverse("login"))
+
+        self.assertRedirects(
+            response,
+            "https://idp.example/authorize",
+            fetch_redirect_response=False,
+        )
+        self.assertEqual(self.client.session["oauth_state"], "state")
+        self.assertEqual(self.client.session["code_verifier"], "verifier")
+
+    def test_login_callback_rejects_token_exchange_errors(self):
+        oauth = MagicMock()
+        oauth.fetch_token.side_effect = ValueError("bad authorization response")
+
+        with patch("corvee.src.views.OAuth2Session", return_value=oauth):
+            response = self.client.get("/oauth/?code=invalid&state=state")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_login_callback_creates_user_and_redirects(self):
+        oauth = MagicMock()
+        oauth.fetch_token.return_value = {"access_token": "access-token"}
+        oauth.get.return_value.json.return_value = {
+            "id": "123",
+            "firstName": "New",
+            "lastName": "Member",
+            "accountType": settings.IDP_REQUIRED_ROLES[0],
+        }
+
+        with patch("corvee.src.views.OAuth2Session", return_value=oauth):
+            response = self.client.get("/oauth/?code=valid&state=state")
+
+        self.assertRedirects(
+            response, settings.LOGIN_REDIRECT_URL, fetch_redirect_response=False
+        )
+        user = get_user_model().objects.get(username="idp-123")
+        self.assertEqual(user.first_name, "New")
+
+    def test_html_actions_update_people_and_write_audit_logs(self):
+        actions = (
+            ("acknowledge", "acknowledged"),
+            ("insufficient", "insufficient"),
+            ("punishment", "punishment"),
+            ("absent", "absent"),
+        )
+
+        for endpoint, audit_action in actions:
+            with self.subTest(endpoint=endpoint):
+                old_latest = timezone.now() - timedelta(days=60)
+                person = self.create_person(
+                    endpoint,
+                    selected=True,
+                    latest=old_latest,
+                )
+                if endpoint == "absent":
+                    with patch("corvee.src.utils.Corvee.renew_list"):
+                        response = self.client.get(
+                            reverse(endpoint, kwargs={"pk": person.pk})
+                        )
+                else:
+                    response = self.client.get(
+                        reverse(endpoint, kwargs={"pk": person.pk})
+                    )
+
+                self.assertRedirects(
+                    response, reverse("main"), fetch_redirect_response=False
+                )
+                person.refresh_from_db()
+                self.assertFalse(person.selected)
+                self.assertEqual(
+                    AuditLog.objects.get(first_name=endpoint).action, audit_action
+                )
+                if endpoint == "acknowledge":
+                    self.assertGreater(person.latest, old_latest)
+                elif endpoint == "punishment":
+                    self.assertEqual(
+                        timezone.localtime(person.latest).date(), date(1900, 1, 1)
+                    )
+                elif endpoint == "absent":
+                    self.assertTrue(person.absent)
+
+    def test_renew_redirects_and_renews_selection(self):
+        with patch("corvee.src.views.Corvee.renew_list") as renew_list:
+            response = self.client.get(reverse("renew"))
+
+        self.assertRedirects(response, reverse("main"), fetch_redirect_response=False)
+        renew_list.assert_called_once_with()
+
+    def test_logoff_ends_session(self):
+        response = self.client.get(reverse("logoff"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, "Uitgelogd".encode())
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+
+class ApiTests(TestCase):
+    def setUp(self):
+        self.api_user = get_user_model().objects.create_user(
+            username="idp-api-user",
+            password="password",
+            first_name="API",
+            last_name="Tester",
+            is_staff=True,
+        )
+
+    def create_person(self, first_name, **kwargs):
+        kwargs.setdefault("last_name", "Member")
+        kwargs.setdefault("latest", timezone.now())
+        return Persoon.objects.create(
+            first_name=first_name,
+            **kwargs,
+        )
+
+    def authenticated_get(self, endpoint, args=None, claims=None):
+        token_claims = {
+            "corvee": True,
+            "sub": "api-user",
+            "given_name": "API",
+            "family_name": "Tester",
+            "account_type": "staff",
+        }
+        token_claims.update(claims or {})
+        jwks_client = MagicMock()
+        jwks_client.get_signing_key_from_jwt.return_value.key = "test-key"
+
+        with (
+            patch(
+                "corvee.src.mixins.get_openid_configuration",
+                return_value={"id_token_signing_alg_values_supported": ["RS256"]},
+            ),
+            patch("corvee.src.mixins.get_jwks_client", return_value=jwks_client),
+            patch("corvee.src.mixins.jwt.decode", return_value=token_claims),
+        ):
+            return self.client.get(
+                reverse(endpoint, args=args),
+                HTTP_AUTHORIZATION="Bearer test-token",
+            )
+
+    def test_selected_api_requires_static_bearer_token(self):
+        response = self.client.get(
+            reverse("selected_api"), HTTP_AUTHORIZATION="Bearer wrong-token"
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_selected_api_returns_selected_and_present_names(self):
+        self.create_person("Selected", last_name="Example", selected=True)
+        self.create_person("Absent", last_name="Member", absent=True)
+
+        response = self.client.get(
+            reverse("selected_api"),
+            HTTP_AUTHORIZATION=f"Bearer {settings.API_TOKEN}",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"selected": ["Selected E."], "present": ["Selected E."]},
+        )
+
+    def test_jwt_api_rejects_missing_token(self):
+        response = self.client.get(reverse("status_api"))
+
+        self.assertEqual(response.status_code, 403)
+
+    @override_settings(IDP_REQUIRED_ROLES=["leader"])
+    def test_jwt_api_rejects_user_without_required_role(self):
+        get_user_model().objects.create_user(
+            username="idp-guest", password="password", is_staff=False
+        )
+
+        response = self.authenticated_get(
+            "status_api", claims={"sub": "guest", "account_type": "member"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_status_api_reports_non_corvee_day(self):
+        with (
+            patch("corvee.src.api.timezone.localdate", return_value=date(2026, 12, 7)),
+            patch("corvee.src.api.Corvee.get_pod", return_value="m"),
+        ):
+            response = self.authenticated_get("status_api")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(), {"ok": False, "error": "Vandaag is er geen corvee"}
+        )
+
+    def test_status_api_returns_friday_selection_and_pod(self):
+        person = self.create_person("Selected", selected=True)
+
+        with (
+            patch("corvee.src.api.timezone.localdate", return_value=date(2026, 12, 4)),
+            patch("corvee.src.api.Corvee.get_pod", return_value="e"),
+        ):
+            response = self.authenticated_get("status_api")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["day"], "fri")
+        self.assertEqual(response.json()["pod"], "e")
+        self.assertEqual([row["id"] for row in response.json()["current"]], [person.pk])
+
+    def test_api_mutations_update_people_and_write_audit_logs(self):
+        actions = (
+            ("acknowledge_api", "acknowledged"),
+            ("insufficient_api", "insufficient"),
+            ("punishment_api", "punishment"),
+            ("absent_api", "absent"),
+        )
+
+        for endpoint, audit_action in actions:
+            with self.subTest(endpoint=endpoint):
+                old_latest = timezone.now() - timedelta(days=60)
+                person = self.create_person(
+                    endpoint,
+                    selected=True,
+                    latest=old_latest,
+                )
+                if endpoint == "absent_api":
+                    with patch("corvee.src.utils.Corvee.renew_list") as renew_list:
+                        response = self.authenticated_get(endpoint, args=[person.pk])
+                    renew_list.assert_called_once_with(requery_present_members=False)
+                else:
+                    response = self.authenticated_get(endpoint, args=[person.pk])
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"ok": True})
+                person.refresh_from_db()
+                self.assertFalse(person.selected)
+                self.assertEqual(
+                    AuditLog.objects.get(first_name=endpoint).action, audit_action
+                )
+                if endpoint == "acknowledge_api":
+                    self.assertGreater(person.latest, old_latest)
+                elif endpoint == "punishment_api":
+                    self.assertEqual(
+                        timezone.localtime(person.latest).date(), date(1900, 1, 1)
+                    )
+                elif endpoint == "absent_api":
+                    self.assertTrue(person.absent)
+
+    def test_renew_api_calls_renewal_and_returns_success(self):
+        with patch("corvee.src.api.Corvee.renew_list") as renew_list:
+            response = self.authenticated_get("renew_api")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"ok": True})
+        renew_list.assert_called_once_with()
