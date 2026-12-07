@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
+import jwt
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -193,29 +194,38 @@ class ApiTests(TestCase):
             **kwargs,
         )
 
-    def authenticated_get(self, endpoint, args=None, claims=None):
+    def authenticated_get(self, endpoint, args=None, claims=None, omit_claims=()):
         token_claims = {
             "corvee": True,
             "sub": "api-user",
             "given_name": "API",
             "family_name": "Tester",
             "account_type": "staff",
+            "iss": "https://idp.example/",
+            "aud": getattr(settings, "IDP_JWT_AUDIENCE", settings.IDP_CLIENT_ID),
+            "exp": int(timezone.now().timestamp()) + 60,
         }
         token_claims.update(claims or {})
+        for claim in omit_claims:
+            token_claims.pop(claim, None)
+        test_signing_key = "test-signing-key-that-is-at-least-32-bytes"
+        token = jwt.encode(token_claims, test_signing_key, algorithm="HS256")
         jwks_client = MagicMock()
-        jwks_client.get_signing_key_from_jwt.return_value.key = "test-key"
+        jwks_client.get_signing_key_from_jwt.return_value.key = test_signing_key
 
         with (
             patch(
                 "corvee.src.mixins.get_openid_configuration",
-                return_value={"id_token_signing_alg_values_supported": ["RS256"]},
+                return_value={
+                    "id_token_signing_alg_values_supported": ["HS256"],
+                    "issuer": "https://idp.example/",
+                },
             ),
             patch("corvee.src.mixins.get_jwks_client", return_value=jwks_client),
-            patch("corvee.src.mixins.jwt.decode", return_value=token_claims),
         ):
             return self.client.get(
                 reverse(endpoint, args=args),
-                HTTP_AUTHORIZATION="Bearer test-token",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
             )
 
     def test_selected_api_requires_static_bearer_token(self):
@@ -246,27 +256,58 @@ class ApiTests(TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_jwt_api_rejects_query_string_token(self):
-        token_claims = {
-            "corvee": True,
-            "sub": "api-user",
-            "given_name": "API",
-            "family_name": "Tester",
-            "account_type": "staff",
-        }
-        jwks_client = MagicMock()
-        jwks_client.get_signing_key_from_jwt.return_value.key = "test-key"
+        response = self.client.get(
+            reverse("status_api"), {"access_token": "test-token"}
+        )
 
-        with (
-            patch(
-                "corvee.src.mixins.get_openid_configuration",
-                return_value={"id_token_signing_alg_values_supported": ["RS256"]},
-            ),
-            patch("corvee.src.mixins.get_jwks_client", return_value=jwks_client),
-            patch("corvee.src.mixins.jwt.decode", return_value=token_claims),
-        ):
-            response = self.client.get(
-                reverse("status_api"), {"access_token": "test-token"}
-            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_wrong_issuer(self):
+        response = self.authenticated_get(
+            "status_api", claims={"iss": "https://attacker.example/"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_wrong_audience(self):
+        response = self.authenticated_get(
+            "status_api", claims={"aud": "another-client"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_uses_configured_api_audience(self):
+        with override_settings(IDP_JWT_AUDIENCE="corvee-api"):
+            response = self.authenticated_get("status_api")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_jwt_api_rejects_missing_issuer_or_audience(self):
+        for claim in ("iss", "aud"):
+            with self.subTest(claim=claim):
+                response = self.authenticated_get("status_api", omit_claims=(claim,))
+
+                self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_missing_expiration(self):
+        response = self.authenticated_get("status_api", omit_claims=("exp",))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_expired_token(self):
+        response = self.authenticated_get(
+            "status_api", claims={"exp": int(timezone.now().timestamp()) - 60}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_missing_subject(self):
+        response = self.authenticated_get("status_api", omit_claims=("sub",))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_false_corvee_claim(self):
+        response = self.authenticated_get("status_api", claims={"corvee": False})
 
         self.assertEqual(response.status_code, 403)
 

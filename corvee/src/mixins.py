@@ -43,15 +43,42 @@ class AuthenticatedMixin:
 
         openid_configuration = get_openid_configuration()
         jwks_client = get_jwks_client()
+        try:
+            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            decoded_jwt = jwt.decode(
+                token,
+                key=signing_key.key,
+                algorithms=openid_configuration[
+                    "id_token_signing_alg_values_supported"
+                ],
+                audience=getattr(settings, "IDP_JWT_AUDIENCE", settings.IDP_CLIENT_ID),
+                issuer=openid_configuration["issuer"],
+                options={
+                    "require": [
+                        "exp",
+                        "sub",
+                        "iss",
+                        "aud",
+                        "given_name",
+                        "family_name",
+                        "account_type",
+                        "corvee",
+                    ]
+                },
+            )
+        except (jwt.PyJWTError, KeyError, TypeError, ValueError):
+            return HttpResponseForbidden()
 
-        signing_key = jwks_client.get_signing_key_from_jwt(token)
-        decoded_jwt = jwt.decode(
-            token,
-            key=signing_key.key,
-            algorithms=openid_configuration["id_token_signing_alg_values_supported"],
-            options={"verify_aud": False},
+        valid_identity_claims = (
+            decoded_jwt.get("corvee") is True
+            and isinstance(decoded_jwt.get("sub"), str)
+            and bool(decoded_jwt.get("sub"))
+            and all(
+                isinstance(decoded_jwt.get(claim), str)
+                for claim in ("given_name", "family_name", "account_type")
+            )
         )
-        if "corvee" not in decoded_jwt:
+        if not valid_identity_claims:
             return HttpResponseForbidden()
 
         username = f"idp-{decoded_jwt['sub']}"
