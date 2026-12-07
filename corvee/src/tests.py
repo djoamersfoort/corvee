@@ -245,6 +245,31 @@ class ApiTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    def test_jwt_api_rejects_query_string_token(self):
+        token_claims = {
+            "corvee": True,
+            "sub": "api-user",
+            "given_name": "API",
+            "family_name": "Tester",
+            "account_type": "staff",
+        }
+        jwks_client = MagicMock()
+        jwks_client.get_signing_key_from_jwt.return_value.key = "test-key"
+
+        with (
+            patch(
+                "corvee.src.mixins.get_openid_configuration",
+                return_value={"id_token_signing_alg_values_supported": ["RS256"]},
+            ),
+            patch("corvee.src.mixins.get_jwks_client", return_value=jwks_client),
+            patch("corvee.src.mixins.jwt.decode", return_value=token_claims),
+        ):
+            response = self.client.get(
+                reverse("status_api"), {"access_token": "test-token"}
+            )
+
+        self.assertEqual(response.status_code, 403)
+
     @override_settings(IDP_REQUIRED_ROLES=["leader"])
     def test_jwt_api_rejects_user_without_required_role(self):
         get_user_model().objects.create_user(
