@@ -34,14 +34,14 @@ class ViewTests(TestCase):
             with self.subTest(endpoint=endpoint):
                 self.assertContains(
                     main_response,
-                    f'<form method="post" action="{reverse(endpoint, args=args)}">',
+                    f'<form method="post" action="{reverse(endpoint, args=args)}"',
                 )
         self.assertContains(main_response, 'name="csrfmiddlewaretoken"')
 
         members_response = self.client.get(reverse("leden"))
         self.assertContains(
             members_response,
-            f'<form method="post" action="{reverse("punishment", args=[person.pk])}">',
+            f'<form method="post" action="{reverse("punishment", args=[person.pk])}"',
         )
         self.assertContains(members_response, 'name="csrfmiddlewaretoken"')
 
