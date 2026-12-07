@@ -5,7 +5,10 @@
 <div class="container mt-5">
   <div class="row mt-5 text-center">
     <div class="container text-center">
-      <a class="btn btn-primary" href="{% url 'renew' %}">Maak Lijst Aan</a>
+      <form method="post" action="{% url 'renew' %}">
+        {% csrf_token %}
+        <button class="btn btn-primary" type="submit">Maak Lijst Aan</button>
+      </form>
     </div>
   </div>
   <div class="row mt-5 text-center">
@@ -15,9 +18,18 @@
           <img class="card-img-top" src="{{ person.picture }}" alt="Foto van {{ person.first_name }} {{ person.last_name }}">
           <div class="card-body">
             <h5 class="card-title">{{ person.first_name }} {{ person.last_name }}</h5>
-            <a href="{% url 'acknowledge' person.id %}" class="card-link">Aftekenen</a>
-            <a href="{% url 'insufficient' person.id %}" class="card-link">Onvoldoende</a>
-            <a href="{% url 'absent' person.id %}" class="card-link">Afwezig</a>
+            <form method="post" action="{% url 'acknowledge' person.id %}" class="d-inline">
+              {% csrf_token %}
+              <button class="btn btn-link card-link p-0" type="submit">Aftekenen</button>
+            </form>
+            <form method="post" action="{% url 'insufficient' person.id %}" class="d-inline">
+              {% csrf_token %}
+              <button class="btn btn-link card-link p-0" type="submit">Onvoldoende</button>
+            </form>
+            <form method="post" action="{% url 'absent' person.id %}" class="d-inline">
+              {% csrf_token %}
+              <button class="btn btn-link card-link p-0" type="submit">Afwezig</button>
+            </form>
           </div>
         </div>
       </div>

@@ -1,9 +1,10 @@
 from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
+import jwt
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -23,6 +24,26 @@ class ViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "jquery", status_code=200)
         self.assertContains(response, 'id="nav-toggle"')
+
+    def test_html_mutation_forms_include_csrf_tokens(self):
+        person = self.create_person("Member", selected=True)
+
+        main_response = self.client.get(reverse("main"))
+        for endpoint in ("renew", "acknowledge", "insufficient", "absent"):
+            args = [] if endpoint == "renew" else [person.pk]
+            with self.subTest(endpoint=endpoint):
+                self.assertContains(
+                    main_response,
+                    f'<form method="post" action="{reverse(endpoint, args=args)}"',
+                )
+        self.assertContains(main_response, 'name="csrfmiddlewaretoken"')
+
+        members_response = self.client.get(reverse("leden"))
+        self.assertContains(
+            members_response,
+            f'<form method="post" action="{reverse("punishment", args=[person.pk])}"',
+        )
+        self.assertContains(members_response, 'name="csrfmiddlewaretoken"')
 
     def create_person(self, first_name, **kwargs):
         kwargs.setdefault("last_name", "Member")
@@ -135,11 +156,11 @@ class ViewTests(TestCase):
                 )
                 if endpoint == "absent":
                     with patch("corvee.src.utils.Corvee.renew_list"):
-                        response = self.client.get(
+                        response = self.client.post(
                             reverse(endpoint, kwargs={"pk": person.pk})
                         )
                 else:
-                    response = self.client.get(
+                    response = self.client.post(
                         reverse(endpoint, kwargs={"pk": person.pk})
                     )
 
@@ -160,9 +181,53 @@ class ViewTests(TestCase):
                 elif endpoint == "absent":
                     self.assertTrue(person.absent)
 
+    def test_html_actions_reject_get_requests_without_mutating_data(self):
+        actions = ("acknowledge", "insufficient", "punishment", "absent")
+        people = {
+            endpoint: self.create_person(
+                endpoint, selected=True, latest=timezone.now() - timedelta(days=60)
+            )
+            for endpoint in actions
+        }
+
+        with patch("corvee.src.views.Corvee.renew_list") as renew_list:
+            for endpoint in (*actions, "renew"):
+                with self.subTest(endpoint=endpoint):
+                    args = [] if endpoint == "renew" else [people[endpoint].pk]
+                    response = self.client.get(reverse(endpoint, args=args))
+
+                    self.assertEqual(response.status_code, 405)
+
+        renew_list.assert_not_called()
+        self.assertEqual(AuditLog.objects.count(), 0)
+        for person in people.values():
+            person.refresh_from_db()
+            self.assertTrue(person.selected)
+            self.assertFalse(person.absent)
+
+    def test_html_actions_require_csrf_token(self):
+        person = self.create_person("Member", selected=True)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.user)
+
+        response = csrf_client.get(reverse("main"))
+        self.assertEqual(response.status_code, 200)
+        csrf_token = csrf_client.cookies["csrftoken"].value
+
+        response = csrf_client.post(reverse("acknowledge", args=[person.pk]))
+        self.assertEqual(response.status_code, 403)
+
+        response = csrf_client.post(
+            reverse("acknowledge", args=[person.pk]),
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertRedirects(response, reverse("main"), fetch_redirect_response=False)
+        person.refresh_from_db()
+        self.assertFalse(person.selected)
+
     def test_renew_redirects_and_renews_selection(self):
         with patch("corvee.src.views.Corvee.renew_list") as renew_list:
-            response = self.client.get(reverse("renew"))
+            response = self.client.post(reverse("renew"))
 
         self.assertRedirects(response, reverse("main"), fetch_redirect_response=False)
         renew_list.assert_called_once_with()
@@ -193,29 +258,38 @@ class ApiTests(TestCase):
             **kwargs,
         )
 
-    def authenticated_get(self, endpoint, args=None, claims=None):
+    def authenticated_get(self, endpoint, args=None, claims=None, omit_claims=()):
         token_claims = {
             "corvee": True,
             "sub": "api-user",
             "given_name": "API",
             "family_name": "Tester",
             "account_type": "staff",
+            "iss": "https://idp.example/",
+            "aud": getattr(settings, "IDP_JWT_AUDIENCE", settings.IDP_CLIENT_ID),
+            "exp": int(timezone.now().timestamp()) + 60,
         }
         token_claims.update(claims or {})
+        for claim in omit_claims:
+            token_claims.pop(claim, None)
+        test_signing_key = "test-signing-key-that-is-at-least-32-bytes"
+        token = jwt.encode(token_claims, test_signing_key, algorithm="HS256")
         jwks_client = MagicMock()
-        jwks_client.get_signing_key_from_jwt.return_value.key = "test-key"
+        jwks_client.get_signing_key_from_jwt.return_value.key = test_signing_key
 
         with (
             patch(
                 "corvee.src.mixins.get_openid_configuration",
-                return_value={"id_token_signing_alg_values_supported": ["RS256"]},
+                return_value={
+                    "id_token_signing_alg_values_supported": ["HS256"],
+                    "issuer": "https://idp.example/",
+                },
             ),
             patch("corvee.src.mixins.get_jwks_client", return_value=jwks_client),
-            patch("corvee.src.mixins.jwt.decode", return_value=token_claims),
         ):
             return self.client.get(
                 reverse(endpoint, args=args),
-                HTTP_AUTHORIZATION="Bearer test-token",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
             )
 
     def test_selected_api_requires_static_bearer_token(self):
@@ -242,6 +316,62 @@ class ApiTests(TestCase):
 
     def test_jwt_api_rejects_missing_token(self):
         response = self.client.get(reverse("status_api"))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_query_string_token(self):
+        response = self.client.get(
+            reverse("status_api"), {"access_token": "test-token"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_wrong_issuer(self):
+        response = self.authenticated_get(
+            "status_api", claims={"iss": "https://attacker.example/"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_wrong_audience(self):
+        response = self.authenticated_get(
+            "status_api", claims={"aud": "another-client"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_uses_configured_api_audience(self):
+        with override_settings(IDP_JWT_AUDIENCE="corvee-api"):
+            response = self.authenticated_get("status_api")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_jwt_api_rejects_missing_issuer_or_audience(self):
+        for claim in ("iss", "aud"):
+            with self.subTest(claim=claim):
+                response = self.authenticated_get("status_api", omit_claims=(claim,))
+
+                self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_missing_expiration(self):
+        response = self.authenticated_get("status_api", omit_claims=("exp",))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_expired_token(self):
+        response = self.authenticated_get(
+            "status_api", claims={"exp": int(timezone.now().timestamp()) - 60}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_missing_subject(self):
+        response = self.authenticated_get("status_api", omit_claims=("sub",))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_rejects_false_corvee_claim(self):
+        response = self.authenticated_get("status_api", claims={"corvee": False})
 
         self.assertEqual(response.status_code, 403)
 

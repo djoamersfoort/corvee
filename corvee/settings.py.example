@@ -115,10 +115,12 @@ USE_TZ = True
 
 
 # IDP Settings
-OPENID_CONFIGURATION = 'https://leden.djoamersfoot.nl/o/.well-known/openid-configuration'
+OPENID_CONFIGURATION = 'https://leden.djoamersfoort.nl/o/.well-known/openid-configuration'
 LOGIN_REDIRECT_URL='/main/'
 IDP_CLIENT_ID = 'henk'
 IDP_CLIENT_SECRET = 'secret'
+# Set this to the audience registered for this API if it differs from the client ID.
+IDP_JWT_AUDIENCE = IDP_CLIENT_ID
 IDP_REDIRECT_URL = 'https://corvee.djoamersfoort.nl/oauth/'
 IDP_AUTHORIZE_URL = 'https://leden.djoamersfoort.nl/o/authorize/'
 IDP_TOKEN_URL = 'https://leden.djoamersfoort.nl/o/token/'
