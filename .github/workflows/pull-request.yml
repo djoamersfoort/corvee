@@ -22,7 +22,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pylint==4.0.5 pylint-django==2.7.0 black==26.3.1
+          pip install pylint==4.1.5 pylint-django==2.8.0 black==26.12.0
 
       - name: Run pylint and black
         run: |
