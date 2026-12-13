@@ -240,7 +240,7 @@ class ViewTests(TestCase):
         self.assertNotIn("_auth_user_id", self.client.session)
 
 
-class ApiTests(TestCase):
+class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
     def setUp(self):
         self.api_user = get_user_model().objects.create_user(
             username="idp-api-user",
