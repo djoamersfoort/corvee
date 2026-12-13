@@ -240,7 +240,7 @@ class ViewTests(TestCase):
         self.assertNotIn("_auth_user_id", self.client.session)
 
 
-class ApiTests(TestCase):
+class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
     def setUp(self):
         self.api_user = get_user_model().objects.create_user(
             username="idp-api-user",
@@ -343,6 +343,14 @@ class ApiTests(TestCase):
     def test_jwt_api_uses_configured_api_audience(self):
         with override_settings(IDP_JWT_AUDIENCE="corvee-api"):
             response = self.authenticated_get("status_api")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_jwt_api_uses_configured_api_audience_list(self):
+        with override_settings(IDP_JWT_AUDIENCE=["corvee-api", "another-audience"]):
+            response = self.authenticated_get(
+                "status_api", claims={"aud": "corvee-api"}
+            )
 
         self.assertEqual(response.status_code, 200)
 
