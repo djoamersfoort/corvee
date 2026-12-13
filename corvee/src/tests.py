@@ -346,6 +346,14 @@ class ApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
 
+    def test_jwt_api_uses_configured_api_audience_list(self):
+        with override_settings(IDP_JWT_AUDIENCE=["corvee-api", "another-audience"]):
+            response = self.authenticated_get(
+                "status_api", claims={"aud": "corvee-api"}
+            )
+
+        self.assertEqual(response.status_code, 200)
+
     def test_jwt_api_rejects_missing_issuer_or_audience(self):
         for claim in ("iss", "aud"):
             with self.subTest(claim=claim):
