@@ -1,6 +1,9 @@
+import hmac
+
 import jwt
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.contrib.auth.mixins import UserPassesTestMixin
 from django.http import HttpResponse, HttpResponseForbidden
 from django.views import View
@@ -8,8 +11,24 @@ from django.views import View
 from corvee.src.utils import get_access_token, get_openid_configuration, get_jwks_client
 
 
+def has_required_role(account_type):
+    if not isinstance(account_type, str):
+        return False
+    return any(
+        required_role.lower() in account_type.lower()
+        for required_role in settings.IDP_REQUIRED_ROLES
+    )
+
+
+def grant_persoon_view_permission(user):
+    permission = Permission.objects.get(
+        content_type__app_label="src", codename="view_persoon"
+    )
+    user.user_permissions.add(permission)
+
+
 class PermissionRequiredMixin(UserPassesTestMixin):
-    required_permission = "corvee.view_persoon"
+    required_permission = "src.view_persoon"
 
     def check_user(self, user):
         if (
@@ -26,10 +45,14 @@ class PermissionRequiredMixin(UserPassesTestMixin):
 
 class TokenRequiredMixin(View):
     def dispatch(self, request, *args, **kwargs):
-        given_token = request.headers.get("Authorization", "").lower()
-        correct_token = f"Bearer {settings.API_TOKEN}".lower()
+        authorization_parts = request.headers.get("Authorization", "").split()
 
-        if given_token == correct_token:
+        if (
+            settings.API_TOKEN
+            and len(authorization_parts) == 2
+            and authorization_parts[0].lower() == "bearer"
+            and hmac.compare_digest(authorization_parts[1], settings.API_TOKEN)
+        ):
             return super().dispatch(request, *args, **kwargs)
 
         return HttpResponse("401 JOCH!", status=401, content_type="text/plain")
@@ -81,6 +104,9 @@ class AuthenticatedMixin:
         if not valid_identity_claims:
             return HttpResponseForbidden()
 
+        if not has_required_role(decoded_jwt["account_type"]):
+            return HttpResponseForbidden()
+
         username = f"idp-{decoded_jwt['sub']}"
         user_model = get_user_model()
         try:
@@ -90,15 +116,13 @@ class AuthenticatedMixin:
             user.set_unusable_password()
             user.first_name = decoded_jwt["given_name"]
             user.last_name = decoded_jwt["family_name"]
-            user.is_superuser = True
             user.save()
 
-        if not user.is_staff:
-            for required_role in settings.IDP_REQUIRED_ROLES:
-                if required_role in decoded_jwt["account_type"].lower():
-                    break
-            else:
-                return HttpResponseForbidden()
+        if user.is_superuser:
+            user.is_superuser = False
+            user.save(update_fields=["is_superuser"])
+
+        grant_persoon_view_permission(user)
 
         request.user = user
 
