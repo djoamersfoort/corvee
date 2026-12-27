@@ -26,9 +26,7 @@ class RenewListTests(TestCase):
         recently_served = self.create_person("Recent", 1, selected=True)
         friday_midday = timezone.make_aware(datetime(2026, 12, 25, 12))
 
-        with patch(
-            "corvee.src.corvee.timezone.localtime", return_value=friday_midday
-        ):
+        with patch("corvee.src.corvee.timezone.localtime", return_value=friday_midday):
             Corvee.renew_list(requery_present_members=False)
 
         selected_ids = set(
@@ -47,9 +45,7 @@ class RenewListTests(TestCase):
         friday_midday = timezone.make_aware(datetime(2026, 12, 25, 12))
 
         with (
-            patch(
-                "corvee.src.corvee.timezone.localtime", return_value=friday_midday
-            ),
+            patch("corvee.src.corvee.timezone.localtime", return_value=friday_midday),
             patch("corvee.src.corvee.PresenceApiClient") as presence_client,
         ):
             presence_client.return_value.are_present.return_value = ["present-id"]
