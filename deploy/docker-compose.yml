@@ -1,12 +1,11 @@
-version: '3'
 services:
   corvee:
     container_name: corvee
-    image: djoamersfoort/corvee:latest
+    image: ghcr.io/djoamersfoort/corvee/corvee:latest
     ports:
-      - 8182:80
+      - 8182:8080
     volumes:
-      - ./corvee/settings.py:/srv/corvee/corvee/settings.py:ro
+      - ../corvee/settings.py:/srv/corvee/corvee/settings.py:ro
     restart: always
     networks:
       - corvee

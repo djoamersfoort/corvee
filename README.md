@@ -31,3 +31,12 @@ Repository for the DJO Corvee.
 8. Navigate to `http://localhost:8000/admin` and log in with the superuser you created.
 9. Go to the `Personen` table and add some people.
 10. Navigate to `http://localhost:8000/main` to get your very own corvee dashboard!
+
+### Deployment
+Deployment files are in `deploy/`. Place production settings in `corvee/settings.py`,
+then build and start the container from the repository root:
+
+```bash
+docker build -f deploy/Dockerfile -t djoamersfoort/corvee:latest .
+docker compose -f deploy/docker-compose.yml up -d
+```
