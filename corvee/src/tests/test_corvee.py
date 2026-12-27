@@ -1,11 +1,11 @@
-from datetime import datetime, timedelta
-from unittest.mock import patch
+from datetime import date, datetime, timedelta
+from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 from django.utils import timezone
 
 from corvee.src.corvee import Corvee
-from corvee.src.models import Persoon
+from corvee.src.models import LastSync, Persoon
 
 
 class RenewListTests(TestCase):
@@ -88,3 +88,100 @@ class RenewListTests(TestCase):
         presence_client.assert_not_called()
         selected.refresh_from_db()
         self.assertTrue(selected.selected)
+
+
+class UpdateMembersTests(TestCase):
+    def create_person(self, **kwargs):
+        defaults = {
+            "first_name": "Existing",
+            "last_name": "Member",
+            "idp_user_id": "existing-user",
+        }
+        defaults.update(kwargs)
+        return Persoon.objects.create(**defaults)
+
+    def test_failed_response_does_not_change_members_or_sync_date(self):
+        yesterday = date.today() - timedelta(days=1)
+        person = self.create_person()
+        last_sync = LastSync.objects.create(last_sync_date=yesterday)
+        response = MagicMock(ok=False, status_code=500, content=b"error")
+        response.json.return_value = []
+
+        with patch("corvee.src.corvee.requests.get", return_value=response):
+            Corvee.update_members("access-token")
+
+        response.json.assert_not_called()
+        person.refresh_from_db()
+        last_sync.refresh_from_db()
+        self.assertEqual(person.first_name, "Existing")
+        self.assertFalse(person.marked_for_deletion)
+        self.assertEqual(last_sync.last_sync_date, yesterday)
+
+    def test_empty_response_does_not_delete_members_or_advance_sync_date(self):
+        yesterday = date.today() - timedelta(days=1)
+        person = self.create_person()
+        last_sync = LastSync.objects.create(last_sync_date=yesterday)
+        response = MagicMock(ok=True)
+        response.json.return_value = []
+
+        with patch("corvee.src.corvee.requests.get", return_value=response):
+            Corvee.update_members("access-token")
+
+        person.refresh_from_db()
+        last_sync.refresh_from_db()
+        self.assertEqual(Persoon.objects.count(), 1)
+        self.assertFalse(person.marked_for_deletion)
+        self.assertEqual(last_sync.last_sync_date, yesterday)
+
+    def test_successful_sync_updates_members_and_sync_date(self):
+        yesterday = date.today() - timedelta(days=1)
+        person = self.create_person()
+        last_sync = LastSync.objects.create(last_sync_date=yesterday)
+        response = MagicMock(ok=True)
+        response.json.return_value = [
+            {
+                "id": person.pk,
+                "user_id": "updated-user",
+                "first_name": "Updated",
+                "last_name": "Member",
+                "photo": "photo",
+                "types": "member",
+            }
+        ]
+
+        with patch("corvee.src.corvee.requests.get", return_value=response):
+            Corvee.update_members("access-token")
+
+        person.refresh_from_db()
+        last_sync.refresh_from_db()
+        self.assertEqual(person.first_name, "Updated")
+        self.assertEqual(person.idp_user_id, "updated-user")
+        self.assertEqual(last_sync.last_sync_date, date.today())
+
+    def test_malformed_response_rolls_back_partial_member_updates(self):
+        yesterday = date.today() - timedelta(days=1)
+        person = self.create_person()
+        last_sync = LastSync.objects.create(last_sync_date=yesterday)
+        response = MagicMock(ok=True)
+        response.json.return_value = [
+            {
+                "id": 2,
+                "user_id": "new-user",
+                "first_name": "New",
+                "last_name": "Member",
+                "photo": "photo",
+                "types": "member",
+            },
+            {"id": 3, "types": "member"},
+        ]
+
+        with patch("corvee.src.corvee.requests.get", return_value=response):
+            with self.assertRaises(KeyError):
+                Corvee.update_members("access-token")
+
+        person.refresh_from_db()
+        last_sync.refresh_from_db()
+        self.assertEqual(Persoon.objects.count(), 1)
+        self.assertEqual(person.first_name, "Existing")
+        self.assertFalse(person.marked_for_deletion)
+        self.assertEqual(last_sync.last_sync_date, yesterday)

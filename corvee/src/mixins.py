@@ -14,9 +14,9 @@ from corvee.src.utils import get_access_token, get_openid_configuration, get_jwk
 def has_required_role(account_type):
     if not isinstance(account_type, str):
         return False
+    account_roles = {role.strip() for role in account_type.split(",")}
     return any(
-        required_role.lower() in account_type.lower()
-        for required_role in settings.IDP_REQUIRED_ROLES
+        required_role in account_roles for required_role in settings.IDP_REQUIRED_ROLES
     )
 
 

@@ -37,6 +37,9 @@ class LoginResponseView(View):
     def get(self, request, *args, **kwargs):
         saved_state = request.session.pop("oauth_state", None)
         code_verifier = request.session.pop("code_verifier", None)
+        if not saved_state or not code_verifier:
+            return HttpResponseForbidden()
+
         oauth = OAuth2Session(
             client_id=settings.IDP_CLIENT_ID,
             redirect_uri=settings.IDP_REDIRECT_URL,
