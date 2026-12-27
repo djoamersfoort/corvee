@@ -1,5 +1,3 @@
-import uuid
-
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth import logout, login as auth_login
@@ -10,7 +8,11 @@ from django.views.generic.list import ListView
 from requests_oauthlib import OAuth2Session
 
 from corvee.src.corvee import Corvee
-from corvee.src.mixins import PermissionRequiredMixin
+from corvee.src.mixins import (
+    PermissionRequiredMixin,
+    grant_persoon_view_permission,
+    has_required_role,
+)
 from corvee.src.models import Persoon
 from corvee.src.utils import acknowledge, insufficient, punishment, absent
 
@@ -60,27 +62,25 @@ class LoginResponseView(View):
         user_profile = oauth.get(settings.IDP_API_URL).json()
         username = f"idp-{user_profile["id"]}"
 
+        if not has_required_role(user_profile.get("accountType")):
+            roles = ",".join(settings.IDP_REQUIRED_ROLES)
+            return HttpResponseForbidden(
+                f"Deze pagina is alleen toegankelijk voor de volgende rollen: {roles}."
+            )
+
         user_model = get_user_model()
         try:
             found_user = user_model.objects.get(username=username)
         except user_model.DoesNotExist:
             found_user = user_model()
             found_user.username = username
-            found_user.password = uuid.uuid4()
+            found_user.set_unusable_password()
             found_user.first_name = user_profile["firstName"]
             found_user.last_name = user_profile["lastName"]
-            found_user.is_superuser = True
-            found_user.save()
+        found_user.is_superuser = False
+        found_user.save()
 
-        if not found_user.is_staff:
-            for required_role in settings.IDP_REQUIRED_ROLES:
-                if required_role in user_profile["accountType"].lower():
-                    break
-            else:
-                roles = ",".join(settings.IDP_REQUIRED_ROLES)
-                return HttpResponseForbidden(
-                    f"Deze pagina is alleen toegankelijk voor de volgende rollen: {roles}."
-                )
+        grant_persoon_view_permission(found_user)
 
         auth_login(request, found_user)
 
@@ -89,7 +89,7 @@ class LoginResponseView(View):
 
 class LogoffView(PermissionRequiredMixin, View):
 
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         logout(request)
         return HttpResponse(content="Uitgelogd")
 

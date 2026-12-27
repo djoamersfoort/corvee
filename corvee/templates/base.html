@@ -29,6 +29,14 @@
           <li class="nav-item">
             <a class="nav-link" href="#" id="settings-toggle">Instellingen</a>
           </li>
+          {% if request.user.is_authenticated %}
+            <li class="nav-item">
+              <form method="post" action="{% url 'logoff' %}">
+                {% csrf_token %}
+                <button class="btn btn-link nav-link" type="submit">Uitloggen</button>
+              </form>
+            </li>
+          {% endif %}
         </ul>
       </div>
     </nav>

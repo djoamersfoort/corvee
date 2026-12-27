@@ -37,6 +37,11 @@ class ViewTests(TestCase):
                     f'<form method="post" action="{reverse(endpoint, args=args)}"',
                 )
         self.assertContains(main_response, 'name="csrfmiddlewaretoken"')
+        self.assertContains(
+            main_response,
+            f'<form method="post" action="{reverse("logoff")}">',
+        )
+        self.assertContains(main_response, ">Uitloggen</button>")
 
         members_response = self.client.get(reverse("leden"))
         self.assertContains(
@@ -137,6 +142,46 @@ class ViewTests(TestCase):
         )
         user = get_user_model().objects.get(username="idp-123")
         self.assertEqual(user.first_name, "New")
+        self.assertFalse(user.has_usable_password())
+        self.assertFalse(user.is_superuser)
+        self.assertTrue(user.has_perm("src.view_persoon"))
+        self.assertEqual(self.client.get(reverse("main")).status_code, 200)
+
+    @override_settings(IDP_REQUIRED_ROLES=["leader"])
+    def test_login_callback_rejects_role_without_creating_user(self):
+        oauth = MagicMock()
+        oauth.fetch_token.return_value = {"access_token": "access-token"}
+        oauth.get.return_value.json.return_value = {
+            "id": "guest",
+            "firstName": "Guest",
+            "lastName": "Member",
+            "accountType": "member",
+        }
+
+        with patch("corvee.src.views.OAuth2Session", return_value=oauth):
+            response = self.client.get("/oauth/?code=valid&state=state")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(get_user_model().objects.filter(username="idp-guest").exists())
+
+    @override_settings(IDP_REQUIRED_ROLES=["leader"])
+    def test_login_callback_does_not_allow_staff_to_skip_role_check(self):
+        get_user_model().objects.create_user(
+            username="idp-guest", password="password", is_staff=True
+        )
+        oauth = MagicMock()
+        oauth.fetch_token.return_value = {"access_token": "access-token"}
+        oauth.get.return_value.json.return_value = {
+            "id": "guest",
+            "firstName": "Guest",
+            "lastName": "Member",
+            "accountType": "member",
+        }
+
+        with patch("corvee.src.views.OAuth2Session", return_value=oauth):
+            response = self.client.get("/oauth/?code=valid&state=state")
+
+        self.assertEqual(response.status_code, 403)
 
     def test_html_actions_update_people_and_write_audit_logs(self):
         actions = (
@@ -180,6 +225,13 @@ class ViewTests(TestCase):
                     )
                 elif endpoint == "absent":
                     self.assertTrue(person.absent)
+
+    def test_html_actions_return_404_for_unknown_people(self):
+        for endpoint in ("acknowledge", "insufficient", "punishment", "absent"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.post(reverse(endpoint, args=[999999]))
+
+                self.assertEqual(response.status_code, 404)
 
     def test_html_actions_reject_get_requests_without_mutating_data(self):
         actions = ("acknowledge", "insufficient", "punishment", "absent")
@@ -235,6 +287,11 @@ class ViewTests(TestCase):
     def test_logoff_ends_session(self):
         response = self.client.get(reverse("logoff"))
 
+        self.assertEqual(response.status_code, 405)
+        self.assertIn("_auth_user_id", self.client.session)
+
+        response = self.client.post(reverse("logoff"))
+
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, "Uitgelogd".encode())
         self.assertNotIn("_auth_user_id", self.client.session)
@@ -264,7 +321,7 @@ class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
             "sub": "api-user",
             "given_name": "API",
             "family_name": "Tester",
-            "account_type": "staff",
+            "account_type": settings.IDP_REQUIRED_ROLES[0],
             "iss": "https://idp.example/",
             "aud": getattr(settings, "IDP_JWT_AUDIENCE", settings.IDP_CLIENT_ID),
             "exp": int(timezone.now().timestamp()) + 60,
@@ -295,6 +352,32 @@ class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
     def test_selected_api_requires_static_bearer_token(self):
         response = self.client.get(
             reverse("selected_api"), HTTP_AUTHORIZATION="Bearer wrong-token"
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    @override_settings(API_TOKEN="CaseSensitiveToken")
+    def test_selected_api_accepts_lowercase_bearer_scheme(self):
+        response = self.client.get(
+            reverse("selected_api"),
+            HTTP_AUTHORIZATION="bearer CaseSensitiveToken",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    @override_settings(API_TOKEN="CaseSensitiveToken")
+    def test_selected_api_rejects_static_bearer_token_with_wrong_case(self):
+        response = self.client.get(
+            reverse("selected_api"),
+            HTTP_AUTHORIZATION="Bearer casesensitivetoken",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    @override_settings(API_TOKEN="")
+    def test_selected_api_rejects_request_when_static_token_is_empty(self):
+        response = self.client.get(
+            reverse("selected_api"), HTTP_AUTHORIZATION="Bearer "
         )
 
         self.assertEqual(response.status_code, 401)
@@ -385,8 +468,17 @@ class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
 
     @override_settings(IDP_REQUIRED_ROLES=["leader"])
     def test_jwt_api_rejects_user_without_required_role(self):
+        response = self.authenticated_get(
+            "status_api", claims={"sub": "guest", "account_type": "member"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(get_user_model().objects.filter(username="idp-guest").exists())
+
+    @override_settings(IDP_REQUIRED_ROLES=["leader"])
+    def test_jwt_api_does_not_allow_staff_to_skip_role_check(self):
         get_user_model().objects.create_user(
-            username="idp-guest", password="password", is_staff=False
+            username="idp-guest", password="password", is_staff=True
         )
 
         response = self.authenticated_get(
@@ -394,6 +486,14 @@ class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
         )
 
         self.assertEqual(response.status_code, 403)
+
+    def test_jwt_api_creates_non_superuser_with_view_permission(self):
+        response = self.authenticated_get("status_api")
+
+        self.assertEqual(response.status_code, 200)
+        user = get_user_model().objects.get(username="idp-api-user")
+        self.assertFalse(user.is_superuser)
+        self.assertTrue(user.has_perm("src.view_persoon"))
 
     def test_status_api_reports_non_corvee_day(self):
         with (
@@ -459,6 +559,18 @@ class ApiTests(TestCase):  # pylint: disable=too-many-public-methods
                     )
                 elif endpoint == "absent_api":
                     self.assertTrue(person.absent)
+
+    def test_api_actions_return_404_for_unknown_people(self):
+        for endpoint in (
+            "acknowledge_api",
+            "insufficient_api",
+            "punishment_api",
+            "absent_api",
+        ):
+            with self.subTest(endpoint=endpoint):
+                response = self.authenticated_get(endpoint, args=[999999])
+
+                self.assertEqual(response.status_code, 404)
 
     def test_renew_api_calls_renewal_and_returns_success(self):
         with patch("corvee.src.api.Corvee.renew_list") as renew_list:

@@ -4,6 +4,7 @@ from functools import lru_cache
 import requests
 from django.conf import settings
 from django.http import HttpRequest
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from jwt import PyJWKClient
 
@@ -42,7 +43,7 @@ def get_access_token(request) -> (str, None):
 
 
 def acknowledge(request: HttpRequest, pk: str):
-    persoon = Persoon.objects.get(pk=pk)
+    persoon = get_object_or_404(Persoon, pk=pk)
     persoon.latest = timezone.now()
     persoon.selected = False
     persoon.save()
@@ -51,7 +52,7 @@ def acknowledge(request: HttpRequest, pk: str):
 
 
 def insufficient(request: HttpRequest, pk: str):
-    persoon = Persoon.objects.get(pk=pk)
+    persoon = get_object_or_404(Persoon, pk=pk)
     persoon.selected = False
     persoon.save()
 
@@ -59,7 +60,7 @@ def insufficient(request: HttpRequest, pk: str):
 
 
 def absent(request: HttpRequest, pk: str):
-    persoon = Persoon.objects.get(pk=pk)
+    persoon = get_object_or_404(Persoon, pk=pk)
     persoon.selected = False
     persoon.absent = True
     persoon.save()
@@ -70,7 +71,7 @@ def absent(request: HttpRequest, pk: str):
 
 
 def punishment(request: HttpRequest, pk: str):
-    persoon = Persoon.objects.get(pk=pk)
+    persoon = get_object_or_404(Persoon, pk=pk)
     persoon.latest = timezone.make_aware(datetime(1900, 1, 1, 0, 0, 0))
     persoon.selected = False
     persoon.save()
