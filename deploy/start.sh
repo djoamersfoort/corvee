@@ -1,16 +1,13 @@
 #!/bin/sh
 #
+set -e
 
 python3 manage.py migrate                  # Apply database migrations
 python3 manage.py collectstatic --noinput  # Collect static files
 
-# Prepare log files and start outputting logs to stdout
-touch /srv/logs/gunicorn.log
-touch /srv/logs/access.log
-tail -n 0 -f /srv/logs/*.log &
-
 # Start nginx
-nginx
+nginx -e stderr -t
+nginx -e stderr -g "daemon off;" &
 
 # Start jobs in a loop
 sh /jobs.sh &
@@ -22,6 +19,6 @@ exec gunicorn corvee.wsgi:application \
     --bind 0.0.0.0:8000 \
     --workers 3 \
     --log-level=info \
-    --log-file=/srv/logs/gunicorn.log \
-    --access-logfile=/srv/logs/access.log \
+    --log-file=- \
+    --access-logfile=- \
     "$@"
