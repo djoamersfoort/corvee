@@ -8,6 +8,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from corvee.src.mixins import has_required_role
 from corvee.src.models import AuditLog, Persoon
 
 
@@ -18,12 +19,16 @@ class ViewTests(TestCase):
         )
         self.client.force_login(self.user)
 
-    def test_pages_do_not_load_jquery(self):
+    def test_pages_use_local_stylesheets_and_do_not_load_jquery(self):
         response = self.client.get(reverse("main"))
 
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "jquery", status_code=200)
         self.assertContains(response, 'id="nav-toggle"')
+        self.assertContains(response, 'href="/static/animate-3.7.0.min.css"')
+        self.assertContains(response, 'href="/static/materia-bootstrap-4.min.css"')
+        self.assertNotContains(response, "cdnjs.cloudflare.com")
+        self.assertNotContains(response, "bootswatch.com/4")
 
     def test_html_mutation_forms_include_csrf_tokens(self):
         person = self.create_person("Member", selected=True)
@@ -57,6 +62,12 @@ class ViewTests(TestCase):
             first_name=first_name,
             **kwargs,
         )
+
+    def _set_oauth_session(self):
+        session = self.client.session
+        session["oauth_state"] = "state"
+        session["code_verifier"] = "verifier"
+        session.save()
 
     def test_main_lists_selected_people_in_latest_order(self):
         later = self.create_person(
@@ -118,11 +129,34 @@ class ViewTests(TestCase):
     def test_login_callback_rejects_token_exchange_errors(self):
         oauth = MagicMock()
         oauth.fetch_token.side_effect = ValueError("bad authorization response")
+        self._set_oauth_session()
 
         with patch("corvee.src.views.OAuth2Session", return_value=oauth):
             response = self.client.get("/oauth/?code=invalid&state=state")
 
         self.assertEqual(response.status_code, 403)
+
+    def test_login_callback_rejects_missing_oauth_session_values(self):
+        for missing_key, session_key in (
+            ("oauth_state", "code_verifier"),
+            ("code_verifier", "oauth_state"),
+        ):
+            with self.subTest(missing_key=missing_key):
+                session = self.client.session
+                session.clear()
+                session[session_key] = "saved-value"
+                session.save()
+
+                with patch("corvee.src.views.OAuth2Session") as oauth_session:
+                    response = self.client.get("/oauth/?code=valid&state=state")
+
+                self.assertEqual(response.status_code, 403)
+                oauth_session.assert_not_called()
+
+    @override_settings(IDP_REQUIRED_ROLES=["begeleider"])
+    def test_role_check_matches_exact_comma_delimited_roles(self):
+        self.assertTrue(has_required_role("lid, begeleider"))
+        self.assertFalse(has_required_role("assistent-begeleider"))
 
     def test_login_callback_creates_user_and_redirects(self):
         oauth = MagicMock()
@@ -133,6 +167,7 @@ class ViewTests(TestCase):
             "lastName": "Member",
             "accountType": settings.IDP_REQUIRED_ROLES[0],
         }
+        self._set_oauth_session()
 
         with patch("corvee.src.views.OAuth2Session", return_value=oauth):
             response = self.client.get("/oauth/?code=valid&state=state")
@@ -157,6 +192,7 @@ class ViewTests(TestCase):
             "lastName": "Member",
             "accountType": "member",
         }
+        self._set_oauth_session()
 
         with patch("corvee.src.views.OAuth2Session", return_value=oauth):
             response = self.client.get("/oauth/?code=valid&state=state")
@@ -177,6 +213,7 @@ class ViewTests(TestCase):
             "lastName": "Member",
             "accountType": "member",
         }
+        self._set_oauth_session()
 
         with patch("corvee.src.views.OAuth2Session", return_value=oauth):
             response = self.client.get("/oauth/?code=valid&state=state")

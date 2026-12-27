@@ -17,12 +17,8 @@ class Corvee:
         try:
             last_sync = LastSync.objects.get()
         except LastSync.DoesNotExist:
-            last_sync = LastSync()
-
-        sync_needed = last_sync.last_sync_date != date.today()
-        last_sync.last_sync_date = date.today()
-        last_sync.save()
-        return sync_needed
+            return True
+        return last_sync.last_sync_date != date.today()
 
     @staticmethod
     def update_members(access_token):
@@ -36,30 +32,42 @@ class Corvee:
         )
         if not response.ok:
             print(f"Error getting members: {response.status_code}, {response.content}")
-
-        Persoon.objects.all().update(marked_for_deletion=True)
+            return
 
         members = response.json()
-        for member in members:
-            type_set = set(member["types"].split(","))
-            if not Corvee.type_filter.intersection(type_set):
-                continue
+        if not members:
+            print("Error getting members: the response contained no members")
+            return
+
+        with transaction.atomic():
+            Persoon.objects.all().update(marked_for_deletion=True)
+            for member in members:
+                type_set = set(member["types"].split(","))
+                if not Corvee.type_filter.intersection(type_set):
+                    continue
+
+                try:
+                    persoon = Persoon.objects.get(id=member["id"])
+                except Persoon.DoesNotExist:
+                    persoon = Persoon()
+                persoon.id = member["id"]
+                persoon.idp_user_id = member["user_id"]
+                persoon.first_name = member["first_name"]
+                persoon.last_name = member["last_name"]
+                persoon.picture = member["photo"]
+                # Disable deletion mark
+                persoon.marked_for_deletion = False
+                persoon.save()
+
+            # Delete members not updated / present in member administration
+            Persoon.objects.filter(marked_for_deletion=True).delete()
 
             try:
-                persoon = Persoon.objects.get(id=member["id"])
-            except Persoon.DoesNotExist:
-                persoon = Persoon()
-            persoon.id = member["id"]
-            persoon.idp_user_id = member["user_id"]
-            persoon.first_name = member["first_name"]
-            persoon.last_name = member["last_name"]
-            persoon.picture = member["photo"]
-            # Disable deletion mark
-            persoon.marked_for_deletion = False
-            persoon.save()
-
-        # Delete members not updated / present in member administration
-        Persoon.objects.filter(marked_for_deletion=True).delete()
+                last_sync = LastSync.objects.get()
+            except LastSync.DoesNotExist:
+                last_sync = LastSync()
+            last_sync.last_sync_date = date.today()
+            last_sync.save()
 
     @staticmethod
     def get_pod():
